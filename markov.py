@@ -7,6 +7,14 @@ class model:
         self.hashset=set()
         self.bpe = BPETokenizer(num_merges=num_merges)
 
+    @staticmethod
+    def _count_transitions(table, seq, order):
+        for i in range(len(seq) - order):
+            context = tuple(seq[i:i + order])
+            nxt = seq[i + order]
+            counts = table.setdefault(context, {})
+            counts[nxt] = counts.get(nxt, 0) + 1
+
     def train(self, datas: list[str]):
         datas = [i.replace('\n', '') for i in datas]
         for i in datas:
@@ -25,17 +33,16 @@ class model:
                     ct += 1
         self.l = ct
 
-        self.p = {}
-        self.p1 = [[0 for _ in range(ct)] for _ in range(ct)]
+        # p1/p2/p3 分别保存 1/2/3 阶上下文到下一 token 计数的映射。
+        # 每阶用各自的 BOS(0) 补齐开头，补齐的 0 之间不产生额外转移。
+        self.p1 = {}
+        self.p2 = {}
+        self.p3 = {}
         for line in tokenized:
-            seq = [0, 0] + [self.forward[t] for t in line] + [1]
-            for i in range(len(seq) - 2):
-                a, b, c = seq[i], seq[i + 1], seq[i + 2]
-                state = (a, b)
-                if state not in self.p:
-                    self.p[state] = [0] * self.l
-                self.p[state][c] += 1
-                self.p1[b][c] += 1
+            ids = [self.forward[t] for t in line]
+            self._count_transitions(self.p1, [0] + ids + [1], 1)
+            self._count_transitions(self.p2, [0, 0] + ids + [1], 2)
+            self._count_transitions(self.p3, [0, 0, 0] + ids + [1], 3)
 
     def run(self, echo=True):
         tries = 0
@@ -47,22 +54,39 @@ class model:
                 if echo:
                     print('- '+s)
                 return s + '\n'
+    def _next_probs(self, history):
+        probs = {}
+        total_weight = 0
+        for order, weight, table in ((1, 1, self.p1),
+                                     (2, 2, self.p2),
+                                     (3, 1, self.p3)):
+            counts = table.get(tuple(history[-order:]))
+            if not counts:
+                continue
+            total = sum(counts.values())
+            total_weight += weight
+            for tok, cnt in counts.items():
+                probs[tok] = probs.get(tok, 0.0) + weight * cnt / total
+        if total_weight:
+            for tok in probs:
+                probs[tok] /= total_weight
+        return probs
+
     def _generate(self, maxlen, echo=True):
         s = ""
-        state = (0, 0)
+        history = [0, 0, 0]
         while len(s) < maxlen:
-            if state in self.p:
-                counts = self.p[state]
-            else:
-                counts = self.p1[state[1]]
-            nxt = random.choices(range(self.l), counts)[0]
+            probs = self._next_probs(history)
+            if not probs:
+                raise RuntimeError("没有可用的转移概率")
+            nxt = random.choices(list(probs), weights=list(probs.values()))[0]
             if nxt == 1:
                 break
             tok = self.backward[nxt]
             if echo:
                 print(tok, end="")
             s += tok
-            state = (state[1], nxt)
+            history = history[1:] + [nxt]
         if echo:
             print()
         return s
