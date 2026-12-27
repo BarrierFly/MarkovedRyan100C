@@ -33,16 +33,18 @@ class model:
                     ct += 1
         self.l = ct
 
-        # p1/p2/p3 分别保存 1/2/3 阶上下文到下一 token 计数的映射。
+        # p1/p2/p3/p4 分别保存 1/2/3/4 阶上下文到下一 token 计数的映射。
         # 每阶用各自的 BOS(0) 补齐开头，补齐的 0 之间不产生额外转移。
         self.p1 = {}
         self.p2 = {}
         self.p3 = {}
+        self.p4 = {}
         for line in tokenized:
             ids = [self.forward[t] for t in line]
             self._count_transitions(self.p1, [0] + ids + [1], 1)
             self._count_transitions(self.p2, [0, 0] + ids + [1], 2)
             self._count_transitions(self.p3, [0, 0, 0] + ids + [1], 3)
+            self._count_transitions(self.p4, [0, 0, 0, 0] + ids + [1], 4)
 
     def run(self, echo=True):
         tries = 0
@@ -58,8 +60,9 @@ class model:
         probs = {}
         total_weight = 0
         for order, weight, table in ((1, 1, self.p1),
-                                     (2, 2, self.p2),
-                                     (3, 1, self.p3)):
+                                     (2, 3, self.p2),
+                                     (3, 3, self.p3),
+                                     (4, 1, self.p4)):
             counts = table.get(tuple(history[-order:]))
             if not counts:
                 continue
@@ -74,7 +77,7 @@ class model:
 
     def _generate(self, maxlen, echo=True):
         s = ""
-        history = [0, 0, 0]
+        history = [0, 0, 0, 0]
         while len(s) < maxlen:
             probs = self._next_probs(history)
             if not probs:
